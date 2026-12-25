@@ -1,0 +1,17 @@
+/build/
+/solo
+/table.h
+/ffmpeg-*.tar.*
+__pycache__/
+*.py[cod]
+.DS_Store
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.mkv
+*.dd[0-9]*
+*.7z
+*.zip
+*.log
+.env*
