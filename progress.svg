@@ -3,12 +3,8 @@
 <desc id="summary">On four development videos, Dense improved from 4.87 percent smaller to 15.64 percent smaller. The goal is 20 percent smaller with all bytes restored.</desc>
 <rect width="1200" height="350" rx="24" fill="#0a292b"/>
 <g font-family="Verdana, Arial, sans-serif">
-<g transform="translate(48,42)">
-<rect width="51" height="36" rx="7" fill="#82ebbc"/>
-<path fill="#0a292b" d="M20 9 L34 18 L20 27 Z"/>
-<path fill="none" stroke="#0a292b" stroke-width="3" stroke-dasharray="4 4" d="M6 4V32 M45 4V32"/>
-<text x="69" y="28" fill="#f7fbf7" font-size="32" font-weight="bold">DirectDrive</text>
-</g>
+<g transform="translate(38 21) scale(.35)"><defs><linearGradient id="ddMint" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="#acffd6"/><stop offset=".53" stop-color="#78f4c0"/><stop offset="1" stop-color="#45dead"/></linearGradient><linearGradient id="ddTeal" x2="0" y2="1"><stop stop-color="#59e2c6"/><stop offset=".55" stop-color="#25c0af"/><stop offset="1" stop-color="#12959a"/></linearGradient></defs><g transform="translate(35 52)"><g transform="translate(7.36 0) skewX(-7)"><path fill="url(#ddTeal)" fill-rule="evenodd" d="M79 0H94C127.14 0 154 26.86 154 60S127.14 120 94 120H79A68 68 0 0 0 105 95.33A37 37 0 0 0 105 24.67A68 68 0 0 0 79 0Z"/><path fill="url(#ddMint)" fill-rule="evenodd" d="M0 62.5V13Q0 0 13 0H48C81 0 107 27 107 60S81 120 48 120H13Q0 120 0 107V78L23 64.5V97H47C68 97 84 81 84 60S68 23 47 23H23V49Z"/></g><path fill="#ffcc6c" fill-rule="evenodd" d="M37 43.5C37 39.9 40 38.1 43.2 40L71.1 56.3C74.1 58.1 74.1 61.9 71.1 63.7L43.2 80C40 81.9 37 80.1 37 76.5Z"/></g></g>
+<text x="117" y="71" fill="#f7fbf7" font-size="32" font-weight="bold">DirectDrive</text>
 <text x="45" y="194" font-size="105" font-weight="bold" letter-spacing="-5" fill="#82ebbc">15.64%</text>
 <text x="51" y="237" font-size="26" fill="#f5faf7">smaller than 7-Zip Ultra</text>
 <text x="51" y="298" font-size="20" fill="#b8d6d0">4 MP4s  ·  8 exact restores</text>

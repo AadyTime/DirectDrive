@@ -1,10 +1,10 @@
-# DirectDrive · Solo 12
+<p align="center">
+  <img src="DirectDrive.svg" alt="DirectDrive" width="530">
+</p>
 
-**An experimental way to store an H.264 video in less space, preview it directly, and recover the original MP4 byte for byte.**
+**Solo 12** is an experimental archiver for H.264 videos. Preview a video directly from its archive or restore the original MP4 byte for byte.
 
 [Try it on a Mac](#try-it-on-macos) · [See the test video](200%20Years%20-%20Short.mp4) · [Read the case study](CASE-STUDY.md) · [Contribute](CONTRIBUTING.md)
-
-![DirectDrive improved from 4.87% to 15.64% smaller than 7-Zip Ultra on four development videos. Papa’s challenge is 20%.](progress.svg)
 
 ## It started with a question
 
@@ -23,6 +23,8 @@ One of our early versions beat 7-Zip by **4.87%**. I was excited. Then I thought
 Even 80 or 90 marks don't always impress him. When we picked a goal of 20% smaller than 7-Zip, I wondered whether *that* would be enough to surprise him. So we kept studying.
 
 By Solo 9 we had reached 13.45%. Solo 11 took us to 15.21%. Today, Solo 12 reaches **15.64%** on the same four videos.
+
+![DirectDrive improved from 4.87% to 15.64% smaller than 7-Zip Ultra on four development videos. Papa’s challenge is 20%.](progress.svg)
 
 We still haven't met Papa's expectation. I can tell you exactly how far away we are.
 
