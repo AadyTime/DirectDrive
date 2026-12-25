@@ -1,5 +1,7 @@
 /build/
 /solo
+/solo-dense
+*.ddset
 /table.h
 /ffmpeg-*.tar.*
 __pycache__/

@@ -16,7 +16,7 @@ def compare(src, seven, mode):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         baseline = folder / "original.7z"
-        archive = folder / "movie.dd12"
+        archive = folder / "movie.dd14"
         restored = folder / "restored.mp4"
         sp.run(
             [seven, "a", "-t7z", "-mx=9", baseline, "--", src.name],

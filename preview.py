@@ -1,5 +1,7 @@
 """Temporary private player. Only the selected movie is accessible on loopback."""
 
+from collections import deque
+import io
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import secrets, subprocess, threading, re, time, html, sys
 from pathlib import Path
@@ -37,17 +39,29 @@ def page(title, mode):
     <footer><h1>"""
         + html.escape(title)
         + """</h1><span>"""
-        + html.escape(mode.title())
+        + html.escape(mode)
         + """</span></footer>
     <p>Reading directly from the archive. Keep the Terminal window open while viewing. Press Control-C there to stop.</p></html>"""
     ).encode()
 
 
-def server(path):
+def server(path, *, buffered=False):
     r = Reader(path)
     token = "/" + secrets.token_urlsafe(24) + "/"
-    data = page(path.stem, r.meta["mode"])
     size = r.meta["size"]
+    snapshot = None
+    if buffered:
+        if size > 128 * 1024**2:
+            raise ValueError("Buffered preview supports up to 128 MiB. Choose Preview to stream.")
+        print("Decoding and verifying the movie in memory. This can take several minutes.", flush=True)
+        buf = io.BytesIO()
+        r.verify(buf)
+        snapshot = buf.getvalue()
+        buf.close()
+        print("Verified. Ready for playback.", flush=True)
+    data = page(path.stem, r.meta["mode"].title() + (" · verified in RAM" if buffered else ""))
+    if buffered:
+        data = data.replace(b"Reading directly from the archive.", b"Playing the verified movie from memory.")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -101,28 +115,36 @@ def server(path):
             if head:
                 return
             with self.server.slots:
+                if snapshot is not None:
+                    try:
+                        self.wfile.write(memoryview(snapshot)[begin:end])
+                    except (ConnectionError, TimeoutError):
+                        pass
+                    return
                 idx = bisect_right(r.starts, begin) - 1
-                pending = None
+                # Keep three independent Quick groups in flight. Dense groups
+                # can be much larger, so only fetch one at a time there.
+                depth = 3 if r.meta["mode"] == "quick" else 1
+                pending = deque()
                 try:
-                    while idx < len(r.parts) and r.starts[idx] < end:
-                        base = r.starts[idx]
-                        result = (
-                            pending.result() if pending is not None else r.block(idx, end - base)
-                        )
-                        idx += 1
-                        pending = (
-                            self.server.prefetch.submit(r.block, idx, end - r.starts[idx])
-                            if idx < len(r.parts) and r.starts[idx] < end
-                            else None
-                        )
+                    while True:
+                        while len(pending) < depth and idx < len(r.parts) and r.starts[idx] < end:
+                            base = r.starts[idx]
+                            job = self.server.prefetch.submit(r.block, idx, end - base)
+                            pending.append((base, job))
+                            idx += 1
+                        if not pending:
+                            break
+                        base, job = pending.popleft()
+                        result = job.result()
                         self.wfile.write(result[max(0, begin - base) : end - base])
                 except (ConnectionError, TimeoutError):
                     pass
                 except Exception as exc:
                     print("Preview stopped.", exc, file=sys.stderr, flush=True)
                 finally:
-                    if pending is not None:
-                        pending.cancel()
+                    for _, job in pending:
+                        job.cancel()
 
     class Server(ThreadingHTTPServer):
         def server_close(self):
@@ -131,14 +153,14 @@ def server(path):
                 self.prefetch.shutdown(wait=True, cancel_futures=True)
 
     http = Server(("127.0.0.1", 0), Handler)
-    http.prefetch = ThreadPoolExecutor(2)
+    http.prefetch = ThreadPoolExecutor(3)
     http.slots = threading.BoundedSemaphore(2)
     http.host = "127.0.0.1:" + str(http.server_port)
     return http, "http://" + http.host + token
 
 
-def play(path):
-    http, url = server(path)
+def play(path, *, buffered=False):
+    http, url = server(path, buffered=buffered)
     with http:
         print(
             "Preview is local to this Mac. Press Control-C in Terminal to stop.",

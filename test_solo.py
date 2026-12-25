@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import benchmark
+import collection
 import solo
 
 
@@ -37,6 +38,25 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             benchmark.evaluate([dict(verified=False, solo=1, seven=100)])
 
+    def test_collection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            movie = folder / "input.mp4"
+            fixture(movie, "main", "ref=2:bframes=0:keyint=24")
+            original = movie.read_bytes()
+            archive = folder / "input.dd14"
+            solo.pack(movie, archive, "quick")
+            bundle = folder / "pair.ddset"
+            collection.create(bundle, [archive, archive])
+            self.assertLess(bundle.stat().st_size, 2 * archive.stat().st_size)
+            expected = collection.digest(archive)
+            archive.unlink()
+            movie.unlink()
+            member = collection.Member(bundle, 1)
+            self.assertEqual(member.digest(), expected)
+            solo.Reader(member).restore(movie)
+            self.assertEqual(movie.read_bytes(), original)
+
     def test_round_trip(self):
         for profile, options in [("high", "ref=4:bframes=4:keyint=48"),
                                  ("main", "ref=2:bframes=0:keyint=24")]:
@@ -47,7 +67,7 @@ class ArchiveTests(unittest.TestCase):
                 original = movie.read_bytes()
                 for mode in ("dense", "quick"):
                     with self.subTest(profile=profile, mode=mode):
-                        archive = folder / (mode + ".dd12")
+                        archive = folder / (mode + ".dd14")
                         meta = solo.pack(movie, archive, mode)
                         self.assertEqual(movie.read_bytes(), original)
                         self.assertEqual(meta["sha"], hashlib.sha256(original).hexdigest())
@@ -77,7 +97,7 @@ class ArchiveTests(unittest.TestCase):
         for i in (0, 100, -1):
             data = bytearray(archive.read_bytes())
             data[i] ^= 1
-            damaged = folder / "damaged.dd12"
+            damaged = folder / "damaged.dd14"
             damaged.write_bytes(data)
             dest = folder / "rejected.mp4"
             with self.assertRaises(ValueError):

@@ -776,10 +776,12 @@ static int16_t level_value(int p,int sign){
 #include "libavcodec/h264pred.h"
 static H264PredContext intrapred;
 static int left_sample[2][8],up_sample[2][8],offx,offy,side,paint;
+static unsigned unexplained[2][8];
 static int bridge[8],bend[8],variation;
 static unsigned direction_mode;
 static int border_h,border_v;
 static unsigned free_h,free_v;
+static int solved;
 static void boundary_target(int p){
     int x=p&7,y=p>>3,d=side;
     const int (*c)[8]=d==8?cosine:co4;
@@ -793,6 +795,33 @@ static void boundary_target(int p){
     uint64_t pending=occupied&~tile->map;
     free_h=__builtin_popcountll(pending&(255ULL<<(8*y)));
     free_v=__builtin_popcountll(pending&(0x0101010101010101ULL<<x));
+    /* Solve the two sets of edge equations together. A nonzero
+       position explains part of a row AND a column. Work from
+       reconstructed samples only and regularize uncertain solutions. */
+    int h[8]={0},t[8]={0},coeff[64]={0};
+    for(int f=0;f<d;f++){
+        if(!(pending&((255ULL<<(f*8))|(0x0101010101010101ULL<<f))))continue;
+        for(int j=0;j<d;j++){
+            if(left_sample[0][j]>=0)h[f]+=c[f][j]*(left_sample[0][j]-plane[8*j]);
+            if(up_sample[0][j]>=0)t[f]+=c[f][j]*(up_sample[0][j]-plane[j]);
+        }
+        h[f]/=d;t[f]/=d;
+        if(source_mask){
+            h[f]+=4*(outside_h[f]-bridge[f]);
+            t[f]+=4*(outside_v[f]-bend[f]);
+        }
+    }
+    for(int pass=0;pass<3;pass++){
+        for(uint64_t mask=pending;mask;mask&=mask-1){
+            int k=__builtin_ctzll(mask),u=k&7,v=k>>3;
+            int l=c[u][0],r=c[v][0];
+            int sq=l*l+r*r;
+            int next=(l*h[v]+r*t[u]+sq*coeff[k])/(sq+32);
+            h[v]-=l*(next-coeff[k]);t[u]-=r*(next-coeff[k]);
+            coeff[k]=next;
+        }
+    }
+    solved=coeff[p];
     border_h=(int)((int64_t)a*qgain/(d*64*c[x][0]));
     border_v=(int)((int64_t)b*qgain/(d*64*c[y][0]));
 }
@@ -866,6 +895,13 @@ static void init_patch(void){
             if(t>=0)b+=c[f][i]*(t-plane[i]);
         }
         bridge[f]=a/(d*8);bend[f]=b/(d*8);
+        for(int k=0;k<2;k++){
+            int value=k?bend[f]:bridge[f],approx=k?outside_v[f]:outside_h[f];
+            if(!source_mask)approx=value;
+            int m=2*value+approx;
+            unsigned size=cap(absval(m)*qgain/(24*d),4095);
+            unexplained[k][f]=size;
+        }
     }
 }
 static void finish_patch(void){
@@ -1001,9 +1037,11 @@ int dd_id(const uint8_t *ptr){
     if(id<0||id>=1024)fail("context index");
     return (int)id;
 }
-typedef struct {uint16_t c[2];} Counts;
+/* Both counts are halved on reaching 128. Pack neighboring
+   contexts together so each syntax element has a small hot region. */
+typedef struct {uint8_t c[2];} Counts;
 enum { NUM=22, DIM=NUM+4 };
-static Counts ctx[NUM][1024][128];
+static Counts ctx[1024][NUM][128];
 static int weights[1024][DIM],shared[32][DIM];
 static int byclass[32][16][DIM],detail[32][32][DIM];
 static inline int estimate(Counts *m,unsigned bitprior){
@@ -1284,7 +1322,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
     }
     int x[DIM]={logit[a>>4],logit[slow>>4],logit[fast>>4]};
     x[DIM-1]=128;
-    for(unsigned j=0;j<NUM;j++)x[j+3]=estimate(ctx[j][id]+(key[j]&127),prior);
+    for(unsigned j=0;j<NUM;j++)x[j+3]=estimate(ctx[id][j]+(key[j]&127),prior);
     int64_t sum=0;
     unsigned tag1=phase==1?cap(group(count),3)*4+cap(at,3):phase==2?(location==0)*8+cap(speed,3)*2+(gap>0):vect?cap(speed,3)*4+cap(other,3):cap(group(here->activity),3)*4+isIntra;
     unsigned tag2=phase?nearby*4+cap(qp/2,3):vect?vxy:(mbits&7)*4+slice;
@@ -1297,6 +1335,8 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
     /* Residual probability calibration by coding context. */
     static int correction[1024][32],fine[32][128][16];
     int score=clamp(sum>>14,1500);
+    int dd_votes[32]={0};
+    dd_votes[0]=score-ref;
     unsigned slot=cap((score+1536)/96,31);
     int *d0=&correction[id][slot];
     unsigned bucket=phase==1?cap(count,7)*16+at*2+(gap==0):
@@ -1395,7 +1435,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         errors[j]=&roundoff[bank][j][mx[j]&2047];
         residual+=*adjust[j];
     }
-    score+=residual>>15;
+    dd_votes[1]=(residual>>15);score+=dd_votes[1];
 
     static int extra[20][8][2048];
     int *ex[8];
@@ -1540,14 +1580,14 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
     }
     int bias=0;
     for(int j=0;j<8;j++){more[j]=&blend[family][j][bkey[j]&2047];bias+=*more[j];}
-    score+=bias>>15;
+    dd_votes[2]=(bias>>15);score+=dd_votes[2];
     int corr3=0;
     for(int j=0;j<8;j++){ex[j]=&extra[family][j][hq[j]&2047];corr3+=*ex[j];}
-    score+=corr3>>15;
+    dd_votes[3]=(corr3>>15);score+=dd_votes[3];
     static int offsets[32][NUM][128];
     int finebias=0;
     for(int j=0;j<NUM;j++)finebias+=offsets[family][j][key[j]&127];
-    score+=finebias>>15;
+    dd_votes[4]=(finebias>>15);score+=dd_votes[4];
     static int profiletab[16][8][2048];
     int *profile[8];
     if(phase==1 && source_mask){
@@ -1573,7 +1613,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             profile[j]=&profiletab[family][j][z[j]&2047];
             mix+=*profile[j];
         }
-        score+=mix>>15;
+        dd_votes[5]=(mix>>15);score+=dd_votes[5];
     }
     /* Calibrate the combined log odds by individual levels of
        agreement between the implicit and learned probabilities. */
@@ -1590,7 +1630,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
                     drift*32+cap(speed,7)*4+cap(group(count),3)};
     int addv=0;
     if(!use_edges)for(int j=0;j<8;j++)addv+=spline[family][j][vi[j]];
-    score+=addv>>15;
+    dd_votes[6]=(addv>>15);score+=dd_votes[6];
     static int surveytable[20][8][2048];
     int *survey[8];
     if(!phase&&site&&(vect||id<40)){
@@ -1618,7 +1658,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             survey[j]=&surveytable[family][j][z[j]&2047];
             mix+=*survey[j];
         }
-        score+=mix>>15;
+        dd_votes[7]=(mix>>15);score+=dd_votes[7];
     }
     static int directionaltable[20][8][2048];
     int *directional[8];
@@ -1643,7 +1683,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             directional[j]=&directionaltable[family][j][z[j]&2047];
             mix+=*directional[j];
         }
-        score+=mix>>15;
+        dd_votes[8]=(mix>>15);score+=dd_votes[8];
     }
     static int pairedcosttable[20][8][2048];
     int *pairedcost[8];
@@ -1665,7 +1705,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             pairedcost[j]=&pairedcosttable[family][j][z[j]&2047];
             mix+=*pairedcost[j];
         }
-        score+=mix>>15;
+        dd_votes[9]=(mix>>15);score+=dd_votes[9];
     }
     static int chooseblocktable[20][8][2048];
     int *chooseblock[8];
@@ -1690,7 +1730,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             chooseblock[j]=&chooseblocktable[family][j][z[j]&2047];
             mix+=*chooseblock[j];
         }
-        score+=mix>>15;
+        dd_votes[10]=(mix>>15);score+=dd_votes[10];
     }
     static int rankingtable[20][8][2048];
     int *ranking[8];
@@ -1713,7 +1753,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             ranking[j]=&rankingtable[family][j][z[j]&2047];
             mix+=*ranking[j];
         }
-        score+=mix>>15;
+        dd_votes[11]=(mix>>15);score+=dd_votes[11];
     }
     static int layouttable[20][8][2048];
     int *layout[8];
@@ -1745,7 +1785,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             layout[j]=&layouttable[family][j][z[j]&2047];
             mix+=*layout[j];
         }
-        score+=mix>>15;
+        dd_votes[12]=(mix>>15);score+=dd_votes[12];
     }
     static int partitionstable[20][8][2048];
     int *partitions[8];
@@ -1772,7 +1812,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             partitions[j]=&partitionstable[family][j][z[j]&2047];
             mix+=*partitions[j];
         }
-        score+=mix>>15;
+        dd_votes[13]=(mix>>15);score+=dd_votes[13];
     }
     static int vectorpriortable[20][8][2048];
     int *vectorprior[8];
@@ -1805,7 +1845,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             vectorprior[j]=&vectorpriortable[family][j][z[j]&2047];
             mix+=*vectorprior[j];
         }
-        score+=mix>>15;
+        dd_votes[14]=(mix>>15);score+=dd_votes[14];
     }
     static int testingtable[20][8][2048];
     int *testing[8];
@@ -1827,7 +1867,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             testing[j]=&testingtable[family][j][z[j]&2047];
             mix+=*testing[j];
         }
-        score+=mix>>15;
+        dd_votes[15]=(mix>>15);score+=dd_votes[15];
     }
     static int locallevelstable[20][8][2048];
     int *locallevels[8];
@@ -1855,7 +1895,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             locallevels[j]=&locallevelstable[family][j][z[j]&2047];
             mix+=*locallevels[j];
         }
-        score+=mix>>15;
+        dd_votes[16]=(mix>>15);score+=dd_votes[16];
     }
     static int impulse[8][8][2048];
     int *predicted_weights[8];
@@ -1871,7 +1911,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             err*128+step*8+pos,amount*128+h*16+t*2+isIntra};
         int wsum=0;
         for(int j=0;j<8;j++){predicted_weights[j]=&impulse[family][j][index[j]&2047];wsum+=*predicted_weights[j];}
-        score+=wsum>>15;
+        dd_votes[17]=(wsum>>15);score+=dd_votes[17];
     }
     static int outlines[20][8][2048];
     int *op[8];
@@ -1887,7 +1927,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             bordermix*128+drift*8+mv,ahead*128+d*16+pref,bordermix*128+changing*8+d};
         int ym=0;
         for(int j=0;j<8;j++){op[j]=&outlines[family][j][keys[j]&2047];ym+=*op[j];}
-        score+=ym>>15;
+        dd_votes[18]=(ym>>15);score+=dd_votes[18];
     }
     static int boundary_mv[4][8][2048];
     int *mvw[8];
@@ -1900,7 +1940,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             improve*128+k*8+slab,edgegrad*128+grain*8+cap(k,7)};
         int b=0;
         for(int j=0;j<8;j++){mvw[j]=&boundary_mv[family-16][j][keys[j]&2047];b+=*mvw[j];}
-        score+=b>>15;
+        dd_votes[19]=(b>>15);score+=dd_votes[19];
     }
     static int outside_w[8][8][2048];
     int *out_w[8];
@@ -1913,7 +1953,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
             misslevel*128+power*8+r,c*128+misslevel*8+u,a*128+b*8+r};
         int y=0;
         for(int i=0;i<8;i++){out_w[i]=&outside_w[family][i][keys[i]&2047];y+=*out_w[i];}
-        score+=y>>15;
+        dd_votes[20]=(y>>15);score+=dd_votes[20];
     }
     static int rim[8][8][2048];
     int *rw[8];
@@ -1929,7 +1969,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         };
         int bias0=0;
         for(int j=0;j<8;j++){rw[j]=&rim[family][j][keys[j]&2047];bias0+=*rw[j];}
-        score+=bias0>>15;
+        dd_votes[21]=(bias0>>15);score+=dd_votes[21];
     }
     static int ties_bank[20][8][2048];
     int *ties[8];
@@ -1971,7 +2011,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         z[7]=occupied_mb*128+e*8+ci;
         int total=0;
         for(int j=0;j<8;j++){ties[j]=&ties_bank[family][j][z[j]&2047];total+=*ties[j];}
-        score+=total>>15;
+        dd_votes[22]=(total>>15);score+=dd_votes[22];
     }
     static int mirror_bank[20][8][2048];
     int *mirror[8];
@@ -1986,8 +2026,106 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         z[6]=a*128+misslevel*8+n;z[7]=a*128+distgroup*16+e;
         int total=0;
         for(int j=0;j<8;j++){mirror[j]=&mirror_bank[family][j][z[j]&2047];total+=*mirror[j];}
-        score+=total>>15;
+        dd_votes[23]=(total>>15);score+=dd_votes[23];
     }
+    static int needed_bank[20][8][2048];
+    int *needed[8];
+    int needed_used=phase==1&&paint;
+    if(needed_used){
+        unsigned z[8];
+        unsigned left=0,both=0,peak=0,right=0;
+        for(int j=0;j<side;j++){
+            if(!(occupied&(255ULL<<(j*8)))){
+                unsigned z0=unexplained[0][j];
+                left+=z0;if(z0>peak)peak=z0;
+                if(j==cy)both+=z0;else right+=z0;
+            }
+            if(!(occupied&(0x0101010101010101ULL<<j))){
+                unsigned z0=unexplained[1][j];
+                left+=z0;if(z0>peak)peak=z0;
+                if(j==cx)both+=z0;else right+=z0;
+            }
+        }
+        unsigned l=cap(group(left),15),s=cap(group(both),15),p=cap(group(peak),15);
+        unsigned m=cap(group(right),15),k=cap(group(count),7);
+        unsigned r=cap(group(unexplained[0][cy]),15),a=cap(group(unexplained[1][cx]),15);
+        z[0]=l*128+location*2+isIntra;
+        z[1]=s*128+location*2+isIntra;
+        z[2]=p*128+m*8+k;
+        z[3]=m*128+location*2+isIntra;
+        z[4]=s*128+m*8+k;
+        z[5]=r*128+cap(inrow,3)*32+cy*4+cap(cx,3);
+        z[6]=a*128+cap(incol,3)*32+cx*4+cap(cy,3);
+        z[7]=s*128+cap(variation?group(variation):0,15)*8+cap(group(location),7);
+        int total=0;
+        for(int j=0;j<8;j++){needed[j]=&needed_bank[family][j][z[j]&2047];total+=*needed[j];}
+        dd_votes[24]=(total>>15);score+=dd_votes[24];
+    }
+    static int joint_bank[20][8][2048];
+    int *joint[8];
+    int joint_used=phase==2&&paint;
+    if(joint_used){
+        unsigned z[8];
+        unsigned a=cap(group(absval(solved)),15),k=cap(group(speed),7);
+        unsigned n=cap(group(absval(solved)*qgain/64),15),m=cap(group(location),7);
+        z[0]=a*128+location*2+(speed>0);
+        z[1]=n*128+location*2+(speed>0);
+        z[2]=a*128+qp*8+k;
+        z[3]=n*128+cap(free_h+free_v,15)*8+k;
+        z[4]=n*128+cap(group(variation),15)*8+k;
+        z[5]=n*128+cap(count,15)*8+k;
+        z[6]=a*128+cap(speed,15)*8+m;
+        z[7]=n*128+cap(speed,15)*8+m;
+        int total=0;
+        for(int j=0;j<8;j++){joint[j]=&joint_bank[family][j][z[j]&2047];total+=*joint[j];}
+        dd_votes[25]=(total>>15);score+=dd_votes[25];
+    }
+    /* Eight pairs of rectified hidden units. Each pair starts at the
+       same deterministic projection with opposite readout signs.
+       Inputs are categorical. Decoder and encoder apply identical
+       online gradients. There is no external trained model. */
+    static int latent[8][16][128][16];
+    int *rows14[16],h14[16]={0};
+    if(phase){
+        unsigned input[16]={cat*16+cap(qp,15),location,cap(count,15)*8+cap(speed,7),
+            cap(gap,7)*16+cap(density,15),nearbits,cap(inrow,7)*8+cap(incol,7),
+            cap(group(lh.mass),15)*8+cap(group(uh.mass),7),
+            cap(group(here->activity),15)*8+cap(group(here->motion),7),
+            slice*16+isIntra*8+source_mask,cap(group(peak),15)*8+cap(group(sumLevel),7),
+            activity*8+direction,amp*8+cap(contrast,7),
+            history&127,cap(group(totalnz),15)*8+cap(group(levelEnergy),7),
+            (id&127),nearby*16+cap(qp,15)};
+        for(int k=0;k<16;k++){
+            unsigned idx=input[k]&127;
+            int *w=rows14[k]=latent[family][k][idx];
+            if(!w[0]&&!w[1]&&!w[2]&&!w[3]&&!w[4]&&!w[5]){
+                unsigned seed=(idx+1)*37691u+(k+1)*15731u;
+                for(int j=0;j<16;j+=2){
+                    seed=seed*1664525u+1013904223u;
+                    w[j]=w[j+1]=(int)(seed>>14)-131072;
+                }
+            }
+            for(int j=0;j<16;j++)h14[j]+=w[j];
+        }
+        int vote=0;
+        for(int j=0;j<16;j++)if(h14[j]>0)vote+=(j&1)?-h14[j]:h14[j];
+        dd_votes[26]=(vote>>15);score+=dd_votes[26];
+    }
+    /* Every specialist initially keeps its Solo 13 contribution.
+       Learn how reliable each one is at this stage of the scan.
+       All observations come from earlier decoded bits in the group. */
+    static int gate[20][17][32];
+    unsigned cluster=phase?(cap(group(location),7)*2+isIntra):tag1&15;
+    static int type_gate[1024][32];
+    static int region_gate[20][16][32];
+    int *g0=gate[family][16],*g1=gate[family][cluster];
+    int *g2=type_gate[id],*g3=region_gate[family][(tag2>>1)&15];
+    int64_t calibration=0;
+    for(int j=0;j<32;j++){
+        int v=dd_votes[j]=clamp(dd_votes[j],256);
+        calibration+=(int64_t)v*(g0[j]+g1[j]+g2[j]+g3[j]);
+    }
+    score+=(int)((calibration+(1<<19))>>20);
     /* Learn a local correction to the accumulated score.
        Interpolate the nearest calibration knots, then update after coding. */
     static int knots[20][8][64][26];
@@ -2036,6 +2174,19 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         else qavg[slice]=((int)qavg[slice]*31+testq*256+16)>>5;
     }
     int error=(bit?65536:0)-(int)p;
+    for(int j=0;j<32;j++){
+        int e=error*dd_votes[j];
+        g2[j]=clamp(g2[j]+((e+512)>>10),2<<20);
+        g3[j]=clamp(g3[j]+((e+512)>>10),2<<20);
+        g0[j]=clamp(g0[j]+((e+(1<<10))>>(10+1)),2<<20);
+        g1[j]=clamp(g1[j]+((e+(1<<(10-1)))>>10),2<<20);
+    }
+    if(phase){
+        int step[16];
+        for(int j=0;j<16;j++)step[j]=h14[j]>0?(((j&1)?-error:error)+16)>>5:0;
+        for(int k=0;k<16;k++)for(int j=0;j<16;j++)
+            rows14[k][j]=clamp(rows14[k][j]+step[j],1<<21);
+    }
     if(phase==2&&paint)for(int j=0;j<8;j++)*predicted_weights[j]=clamp(*predicted_weights[j]+(error>>1),1<<22);
     if(phase&&paint)for(int j=0;j<8;j++)*rw[j]=clamp(*rw[j]+(error>>2),1<<22);
     if(vect&&edgeuse)for(int j=0;j<8;j++)*mvw[j]=clamp(*mvw[j]+(error>>1),1<<22);
@@ -2044,6 +2195,8 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         *out_w[j]=clamp(*out_w[j]+(error>>2),1<<22);
     if(ties_used)for(int j=0;j<8;j++)*ties[j]=clamp(*ties[j]+(error>>1),1<<22);
     if(mirror_used)for(int j=0;j<8;j++)*mirror[j]=clamp(*mirror[j]+(error>>2),1<<22);
+    if(needed_used)for(int j=0;j<8;j++)*needed[j]=clamp(*needed[j]+(error>>2),1<<22);
+    if(joint_used)for(int j=0;j<8;j++)*joint[j]=clamp(*joint[j]+(error>>2),1<<22);
     int sh=phase?((seen[id]>4000)+(seen[id]>50000)):0;
     for(int j=0;j<16;j++){
         static unsigned short counter[28][16][2048];
@@ -2101,7 +2254,7 @@ static inline unsigned predict(unsigned id,unsigned s,unsigned lps,unsigned bit)
         u[j]=clamp(u[j]+(grad>>22),24576);
         carryU[family][j]=grad&((1<<22)-1);
     }
-    for(int j=0;j<NUM;j++)learn(ctx[j][id]+(key[j]&127),bit);
+    for(int j=0;j<NUM;j++)learn(ctx[id][j]+(key[j]&127),bit);
     int goal=bit?65535:1;
     m->slow=slow+((goal-(int)slow+128)>>8);
     m->fast=fast+((goal-(int)fast+16)>>5);
@@ -2199,6 +2352,9 @@ static Counts polarity[16][16][256];
 static int signweights[16][16];
 static unsigned signhistory,previousSign;
 static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
+    int sv14[12]={0};
+    static int sign_gate[16][17][12];
+    int *gg=sign_gate[fam][16],*gs=sign_gate[fam][2*cap(group(location),7)+(mag>1)];
     int *w=signweights[fam];
     int x[16],sum=0; int dim=fam>=4?16:8;
     for(int j=0;j<dim;j++){
@@ -2217,7 +2373,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
     static int corr[16][12][1024];
     static int votes[16][8][1024];
     static int partial[16][8][1024];
-    int *ca[8],*mw[8],pol=0;
+    int *ca[8],*mw[8],pol=0,*sw[8],pol2=0;
     /* Odd symmetry. Learn a signed response shared by a feature and
        its negation. A zero input has no vote and gets no update. */
     static int response[16][16][256];
@@ -2259,7 +2415,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
             aux[3]=cf*64+cap(location,63);
         }
         int y=0;
-        for(int j=0;j<12;j++){c[j]=&corr[fam][j][aux[j]&1023];y+=*c[j];}
+        for(int j=0;j<12;j++){c[j]=&corr[fam][j][aux[j]&1023];sv14[2]+=*c[j];}
         if(paint){
             trialsign(ix,0);
             unsigned d=signbin(lean),f=signbin(tilt),j=signbin(8*reach);
@@ -2267,7 +2423,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
             unsigned aux2[8]={d*64+location,f*64+location,j*64+ne*8+m,
                 d*64+f*4+cap(group(mag),3),f*64+ne*8+m,j*64+location,
                 f*64+signbin(8*(a+b1))*4+cap(group(mag),3),d*64+ne*8+m};
-            for(int k=0;k<8;k++){cv[k]=&votes[fam][k][aux2[k]&1023];y+=*cv[k];}
+            for(int k=0;k<8;k++){cv[k]=&votes[fam][k][aux2[k]&1023];sv14[3]+=*cv[k];}
         }
         if(cat==2||cat==5){
             unsigned mode=localdir[cat==5?local*4:(local&1)+((local&2)<<1)+((local&4)>>1)+(local&8)];
@@ -2297,7 +2453,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
             }
             for(int j=0;j<8;j++){
                 ca[j]=&partial[fam+isIntra*6][j][tag[j]&1023];
-                y+=*ca[j];
+                sv14[4]+=*ca[j];
             }
         }
         if(cat==2||cat==5){
@@ -2314,7 +2470,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
                 unsigned k=cap(group(absval(u[j])),15)*16+2*m[j]+isIntra;
                 orientation[j]=(u[j]>0)-(u[j]<0);
                 odd[j]=&response[fam][j][k];
-                y+=orientation[j]* *odd[j];
+                sv14[5]+=orientation[j]* *odd[j];
             }
         }
         if(paint){
@@ -2328,7 +2484,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
                 unsigned k=cap(group(absval(t0[j])),15)*32+label[j]*4+2*isIntra+(mag==1);
                 sense[j]=(t0[j]>0)-(t0[j]<0);
                 amounts[j]=&singles[fam][j][k];
-                y+=sense[j]* *amounts[j];
+                sv14[6]+=sense[j]* *amounts[j];
             }
             int m=cap(group(mag),7),f=cap(group(location),7);
             int u[16]={e[0],e[1],e[0]+e[1],e[0]+e[1],e[2],e[3],e[2]+e[3],e[2]+e[3],
@@ -2338,7 +2494,7 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
                 int k=cap(group(absval(u[j])),15)*16+tags[j]*2+isIntra;
                 parity[j]=(u[j]>0)-(u[j]<0);
                 contact_weights[j]=&contact[fam][j][k];
-                y+=parity[j]* *contact_weights[j];
+                sv14[7]+=parity[j]* *contact_weights[j];
             }
         }
         if(source_mask){
@@ -2354,8 +2510,18 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
             for(int i=0;i<8;i++){
                 ww[i]=&boundary_correction[fam][i][cap(group(absval(g[i])),15)*16+k[i]*2+(source_mask==3)];
                 os[i]=(g[i]>0)-(g[i]<0);
-                y+=*ww[i]*os[i];
+                sv14[8]+=*ww[i]*os[i];
             }
+        }
+        if(paint){
+            static int fit_sign[16][8][256];
+            pol2=(solved>0)-(solved<0);
+            unsigned a=cap(group(absval(solved)),15);
+            unsigned n=cap(group(absval(solved)*qgain/64),15);
+            unsigned k[8]={a*16+cap(group(mag),15),a*16+qp,a*16+cap(group(location),15),
+                a*16+cap(group(totalnz),15),n*16+cap(mag,15),n*16+cap(free_h+free_v,15),
+                location*4+cap(group(mag),3),n*16+cap(group(variation),15)};
+            for(int j=0;j<8;j++){sw[j]=&fit_sign[fam][j][k[j]&255];sv14[9]+=pol2* *sw[j];}
         }
         if(mirrored&&paint){
             static int mirror_sign[16][8][256];
@@ -2366,9 +2532,18 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
                 a*16+cap(group(mag),15),a*16+qp,a*16+cap(group(location),15),
                 a*16+cap(group(here->motion),15),location*4+cap(distgroup,3),
                 a*16+cap(group(totalnz),15)};
-            for(int j=0;j<8;j++){mw[j]=&mirror_sign[fam][j][h[j]&255];y+=pol* *mw[j];}
+            for(int j=0;j<8;j++){mw[j]=&mirror_sign[fam][j][h[j]&255];sv14[10]+=pol* *mw[j];}
         }
-        p=prob[1536+clamp((sum>>14)+(combo>>16)+(y>>15),1000)];
+        /* Preserve the direction of each signed proposal. Fit a
+           second-stage gain from earlier decoded sign errors. */
+        sv14[0]=clamp(sum>>14,256);
+        sv14[1]=clamp(combo>>16,256);
+        int64_t adapt=0;
+        for(int j=0;j<11;j++){
+            if(j>=2){y+=sv14[j];sv14[j]=clamp(sv14[j]>>15,256);}
+            adapt+=(int64_t)sv14[j]*(gg[j]+gs[j]);
+        }
+        p=prob[1536+clamp((sum>>14)+(combo>>16)+(y>>15)+(int)((adapt+(1<<19))>>20),1000)];
     }
     static int direction_model[4][8][256];
     int *direction_w[8],orientation0=0;
@@ -2402,6 +2577,12 @@ static inline unsigned signprob(unsigned b,unsigned fam,const unsigned *key){
         p=prob[1536+clamp(logit[p>>4]+dir*(vote>>15),1100)];
     }
     b=rc(b,p);
+    if(fam>=4)for(int j=0;j<11;j++){
+        int e=sv14[j]*((b?65536:0)-(int)p);
+        gg[j]=clamp(gg[j]+((e+(1<<9))>>(9+1)),2<<20);
+        gs[j]=clamp(gs[j]+((e+(1<<(9-1)))>>9),2<<20);
+    }
+    if(pol2)for(int j=0;j<8;j++)*sw[j]=clamp(*sw[j]+((pol2*((b?65536:0)-(int)p))>>1),1<<22);
     if(pol)for(int j=0;j<8;j++)*mw[j]=clamp(*mw[j]+((pol*((b?65536:0)-(int)p))>>1),1<<22);
     if(fam<4&&edgeuse)for(int j=0;j<8;j++)
         *direction_w[j]=clamp(*direction_w[j]+((orientation0*((b?65536:0)-(int)p))>>1),1<<22);

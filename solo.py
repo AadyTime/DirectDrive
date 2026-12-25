@@ -5,11 +5,11 @@ import argparse, hashlib, json, lzma, os, struct, subprocess as sp, sys, tempfil
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice, chain
 from bisect import bisect_right
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from threading import RLock
 
 HELPER = Path(__file__).resolve().with_name("solo")
-MAGIC = b"DDSOLO12"
+MAGIC = b"DDSOLO14"
 LIMIT = 96 * 1024 * 1024
 
 
@@ -126,6 +126,15 @@ def slices(path):
     return extra, groups
 
 
+def ordered(pool, fn, jobs):
+    """Keep a bounded sliding window while emitting groups in file order."""
+    waiting = deque(pool.submit(fn, j) for j in islice(jobs, 3))
+    while waiting:
+        yield waiting.popleft().result()
+        for j in islice(jobs, 1):
+            waiting.append(pool.submit(fn, j))
+
+
 def starter(path, extra, groups, lean):
     spans = list(islice(chain.from_iterable(groups), 32))
     data = bytearray()
@@ -143,8 +152,10 @@ def starter(path, extra, groups, lean):
 def helper(mode, config, num, data, lean=False):
     extra, seed = config
     header = u32(len(extra)) + extra + u32(num)
+    dense = lean or len(seed) == 12480
+    program = HELPER.with_name("solo-dense") if dense else HELPER
     return sp.check_output(
-        [HELPER, mode] + (["lean"] if lean or len(seed) == 12480 else []), input=seed + header + data, timeout=600, stderr=sp.PIPE
+        [program, mode] + (["lean"] if dense else []), input=seed + header + data, timeout=1200, stderr=sp.PIPE
     )
 
 
@@ -379,11 +390,10 @@ class Reader:
         h = hashlib.sha256()
         with ThreadPoolExecutor(3) as pool:
             jobs = iter(range(len(self.parts)))
-            while batch := list(islice(jobs, 3)):
-                for data in pool.map(self.uncached, batch):
-                    if dest is not None:
-                        dest.write(data)
-                    h.update(data)
+            for data in ordered(pool, self.uncached, jobs):
+                if dest is not None:
+                    dest.write(data)
+                h.update(data)
         check(h.hexdigest() == self.meta["sha"], "file did not match")
 
     def restore(self, path):
@@ -423,13 +433,12 @@ def pack(path, out, mode="quick", *, verify_to=None):
         h = hashlib.sha256()
         with tmp.open("xb") as f, ThreadPoolExecutor(3) as pool:
             f.write(MAGIC)
-            while batch := list(islice(jobs, 3)):
-                for data, payload, entry in pool.map(
-                    lambda j: encode(path, (extra, seed), j), batch
-                ):
-                    h.update(data)
-                    f.write(payload)
-                    entries.append(entry)
+            for data, payload, entry in ordered(
+                pool, lambda j: encode(path, (extra, seed), j), jobs
+            ):
+                h.update(data)
+                f.write(payload)
+                entries.append(entry)
             table = dict(
                 mode=mode,
                 config=extra.hex(),
