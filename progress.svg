@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 350" width="1200" height="350" role="img" aria-labelledby="title summary">
+<title id="title">DirectDrive Solo 12 progress against 7-Zip Ultra</title>
+<desc id="summary">On four development videos, Dense improved from 4.87 percent smaller to 15.64 percent smaller. The goal is 20 percent smaller with all bytes restored.</desc>
+<rect width="1200" height="350" rx="24" fill="#0a292b"/>
+<g font-family="Verdana, Arial, sans-serif">
+<g transform="translate(48,42)">
+<rect width="51" height="36" rx="7" fill="#82ebbc"/>
+<path fill="#0a292b" d="M20 9 L34 18 L20 27 Z"/>
+<path fill="none" stroke="#0a292b" stroke-width="3" stroke-dasharray="4 4" d="M6 4V32 M45 4V32"/>
+<text x="69" y="28" fill="#f7fbf7" font-size="32" font-weight="bold">DirectDrive</text>
+</g>
+<text x="45" y="194" font-size="105" font-weight="bold" letter-spacing="-5" fill="#82ebbc">15.64%</text>
+<text x="51" y="237" font-size="26" fill="#f5faf7">smaller than 7-Zip Ultra</text>
+<text x="51" y="298" font-size="20" fill="#b8d6d0">4 MP4s  ·  8 exact restores</text>
+<path d="M490 40 V310" stroke="#335354" stroke-width="2"/>
+<text x="544" y="61" fill="#ffd48c" font-size="22" font-weight="bold">Papa’s challenge</text>
+<text x="1147" y="61" fill="#ffd48c" font-size="24" text-anchor="end" font-weight="bold">20%</text>
+<path d="M544 80 H1148" stroke="#ffd48c" stroke-width="3" stroke-dasharray="9 7"/>
+<path d="M544 275 H1148" stroke="#537374" stroke-width="2"/>
+<rect x="563" y="227.5" width="74" height="47.5" rx="5" fill="#528f8b"/>
+<text x="600" y="217.5" text-anchor="middle" font-weight="bold" font-size="21" fill="#f5faf7">4.87%</text>
+<text x="600" y="310" text-anchor="middle" font-size="20" fill="#d9ece9">Solo 3</text>
+<rect x="686" y="170.1" width="74" height="104.9" rx="5" fill="#528f8b"/>
+<text x="723" y="160.1" text-anchor="middle" font-weight="bold" font-size="21" fill="#f5faf7">10.76%</text>
+<text x="723" y="310" text-anchor="middle" font-size="20" fill="#d9ece9">Solo 6</text>
+<rect x="809" y="143.9" width="74" height="131.1" rx="5" fill="#528f8b"/>
+<text x="846" y="133.9" text-anchor="middle" font-weight="bold" font-size="21" fill="#f5faf7">13.45%</text>
+<text x="846" y="310" text-anchor="middle" font-size="20" fill="#d9ece9">Solo 9</text>
+<rect x="932" y="126.7" width="74" height="148.3" rx="5" fill="#528f8b"/>
+<text x="969" y="116.7" text-anchor="middle" font-weight="bold" font-size="21" fill="#f5faf7">15.21%</text>
+<text x="969" y="310" text-anchor="middle" font-size="20" fill="#d9ece9">Solo 11</text>
+<rect x="1055" y="122.5" width="74" height="152.5" rx="5" fill="#82ebbc"/>
+<text x="1092" y="112.5" text-anchor="middle" font-weight="bold" font-size="21" fill="#f5faf7">15.64%</text>
+<text x="1092" y="310" text-anchor="middle" font-size="20" fill="#d9ece9">Solo 12</text>
+</g></svg>
